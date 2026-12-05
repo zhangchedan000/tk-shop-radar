@@ -6,11 +6,14 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { db, DATA, shopSettings, parseKeywords, matchKeywords, notify, comparable } = require('./lib');
+const { ROLE, NODE_NAME, db, DATA, shopSettings, parseKeywords, matchKeywords, notify, comparable, dataDate } = require('./lib');
 const { spawn } = require('child_process');
-const { addSingles } = require('./singles');
+const { addSingles, applySingleResult, gotFromShop } = require('./singles');
 const { addToSheet, SHEET_URL } = require('./pricesheet');
 
+// 主机模式：给采集机分任务、收数据（standalone 单机时不加载）
+const node = ROLE === 'main' ? require('./node') : null;
+const job = ROLE === 'main' ? require('./job') : null;
 const PORT = Number(process.env.PORT || 3092);
 const AUTH = path.join(DATA, 'auth.json');
 const SESS = path.join(DATA, 'sessions.json');
@@ -115,7 +118,7 @@ function apiSummary() {
     scored.push([g[g.length - 1] || 0, p]);
   }
   scored.sort((x, y) => y[0] - x[0]);
-  const data = { today: new Date().toISOString().slice(0, 10), dates,
+  const data = { role: ROLE, today: new Date().toISOString().slice(0, 10), dates,
     shops: shops.map(s => { const a = agg.get(s.id); return { ...shopJson(s), daily: a.daily, rdaily: a.rdaily.map(v => Math.round(v)), product_count: a.n, new_count: a.news }; }),
     top: scored.slice(0, 8).filter(x => x[0] > 0).map(x => x[1]) };
   summaryCache = { key, at: Date.now(), data };
@@ -174,6 +177,66 @@ http.createServer(async (req, res) => {
       const t = cookies(req).tkshop_s; if (t && sessions[t]) { delete sessions[t]; saveSessions(); }
       return send(res, 302, '', 'text/plain', { location: '/login', 'set-cookie': 'tkshop_s=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax' });
     }
+    // ---------- 采集机接口（主机模式；用每台采集机自己的密钥） ----------
+    if (url.pathname.startsWith('/api/node/')) {
+      if (!node) return json(res, 404, { error: '这台不是主机（TKSHOP_ROLE=main）' });
+      const name = node.authWorker(req);
+      if (!name) return json(res, 401, { error: '密钥不对' });
+      node.touch(name, ip, null);
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date') || '') ? url.searchParams.get('date') : dataDate();
+      if (url.pathname === '/api/node/heartbeat' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}');
+        node.touch(name, ip, b.info || null);
+        return json(res, 200, { ok: true, machine: name, date });
+      }
+      if (url.pathname === '/api/node/tasks' && req.method === 'GET') {
+        node.ensurePlan(date);
+        if (url.searchParams.get('phase') === 'singles') {
+          const pids = [];
+          for (const pid of node.planItems(date, name, 'single')) {
+            const sold = gotFromShop(pid, date);   // 当天店铺页已经读到了，不用再打开
+            if (sold != null) { db.prepare('UPDATE singles SET last_status=? WHERE product_id=?').run('ok', pid); node.setPlan(date, 'single', pid, 'ok', { pid, status: 'ok', sold, from: 'shop' }); }
+            else pids.push(pid);
+          }
+          return json(res, 200, { date, machine: name, pids });
+        }
+        const ids = node.planItems(date, name, 'shop').map(Number);
+        const rows = ids.length ? db.prepare(`SELECT * FROM shops WHERE id IN (${ids.join(',')}) ORDER BY id`).all() : [];
+        return json(res, 200, { date, machine: name, shops: rows.map(s => ({ id: s.id, seller_id: s.seller_id, slug: s.slug, name: s.name, url: s.url, mine: s.mine, settings: s.settings, limit: job.shopLimit(s, date) })) });
+      }
+      if (url.pathname === '/api/node/result' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req, 16e6));
+        if (b.kind === 'shop') {
+          const shop = db.prepare('SELECT * FROM shops WHERE id=?').get(Number(b.id));
+          if (!shop) return json(res, 404, { error: 'shop not found' });
+          const r = b.res || { ok: false, status: 'error' };
+          r.items = new Map((r.items || []).map(it => [String(it.id), { ...it, cats: new Set(it.cats || []) }]));
+          job.applyShopResult(shop, date, r);
+          const sum = { shop: shop.id, status: r.status, n: r.items.size, scanned: r.scanned, full: !!r.full, mb: r.mb, views: r.views };
+          node.setPlan(date, 'shop', shop.id, r.status, sum);
+          return json(res, 200, { ok: true, ...sum });
+        }
+        if (b.kind === 'single' && /^\d{15,22}$/.test(String(b.id))) {
+          const status = b.status || (b.r && b.r.status) || 'error';
+          if (b.r) applySingleResult(String(b.id), b.r, date);
+          else db.prepare('UPDATE singles SET last_status=?, last_crawl_at=? WHERE product_id=?').run(status, new Date().toISOString(), String(b.id));
+          node.setPlan(date, 'single', String(b.id), status, { pid: String(b.id), status, sold: b.r ? b.r.sold : null, from: 'page' });
+          return json(res, 200, { ok: true, pid: String(b.id), status });
+        }
+        return json(res, 400, { error: 'bad result' });
+      }
+      if (url.pathname === '/api/node/notify' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}');
+        if (b.text) await notify(String(b.text).slice(0, 4000));
+        return json(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/node/done' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}');
+        node.touch(name, ip, b.info || null);
+        return json(res, 200, { ok: true });
+      }
+      return json(res, 404, { error: 'not found' });
+    }
     if (!loggedIn(req)) {
       if (url.pathname.startsWith('/api/')) return json(res, 401, { error: 'login' });
       return send(res, 302, '', 'text/plain', { location: '/login' });
@@ -200,6 +263,28 @@ http.createServer(async (req, res) => {
         return json(res, 200, { removed: ids });
       }
       return json(res, 400, { error: 'bad request' });
+    }
+    // 机器页：在线情况、今天的分工、手动指定
+    if (url.pathname === '/api/nodes' && req.method === 'GET') {
+      if (!node) return json(res, 200, { role: ROLE });
+      const date = dataDate();
+      return json(res, 200, { role: ROLE, ...node.overview(date),
+        shops: db.prepare('SELECT id, name, slug, mine, active FROM shops ORDER BY id').all().map(s => ({ id: s.id, name: s.name || s.slug, mine: !!s.mine, active: !!s.active })),
+        singles: db.prepare('SELECT s.product_id pid, p.title, s.shop_name FROM singles s LEFT JOIN products p USING(product_id) WHERE s.active=1 ORDER BY s.added_at').all() });
+    }
+    if (url.pathname === '/api/assign' && req.method === 'POST') {
+      if (!node) return json(res, 400, { error: '单机模式不用分配' });
+      const b = JSON.parse(await readBody(req));
+      const items = Array.isArray(b.items) ? b.items : [b.item];
+      for (const it of items) node.setAssign(b.kind, String(it), b.machine);
+      return json(res, 200, { ok: true, assign: node.assignments() });
+    }
+    if (url.pathname === '/api/nodes/enabled' && req.method === 'POST') {
+      if (!node) return json(res, 400, { error: '单机模式' });
+      const b = JSON.parse(await readBody(req));
+      if (!b.name || b.name === NODE_NAME) return json(res, 400, { error: '不能停用主机' });
+      node.setEnabled(String(b.name), !!b.on);
+      return json(res, 200, { ok: true });
     }
     // 写进飞书价格表（计算公式 → 美国）：一次最多 10 个，面板会分批调用
     if (url.pathname === '/api/pricesheet' && req.method === 'POST') {

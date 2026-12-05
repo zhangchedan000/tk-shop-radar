@@ -3,16 +3,18 @@
 #
 #   git clone https://github.com/zhangchedan000/tk-shop-radar.git
 #   cd tk-shop-radar
-#   sudo ./install.sh                                   # 只装程序和服务
+#   sudo ./install.sh                                   # 单机 / 主机：装程序、面板和服务
 #   sudo ./install.sh tk.example.com vnc.example.com    # 同时配好 nginx 站点
+#   sudo ./install.sh --worker [vnc.example.com]        # 采集机：只装采集需要的（没有面板），可选配 VNC 站点
 #
 # 可以重复运行：用来更新代码（git pull 之后再跑一次）。不会覆盖 config/ 和 data/ 里已有的文件。
 set -euo pipefail
 
 ROOT=/opt/tk-shop
 SRC=$(cd "$(dirname "$0")" && pwd)
-PANEL_DOMAIN=${1:-}
-VNC_DOMAIN=${2:-}
+WORKER=0
+if [ "${1:-}" = "--worker" ]; then WORKER=1; shift; PANEL_DOMAIN=''; VNC_DOMAIN=${1:-}
+else PANEL_DOMAIN=${1:-}; VNC_DOMAIN=${2:-}; fi
 
 say() { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m[注意] %s\033[0m\n' "$*"; }
@@ -66,7 +68,10 @@ mkdir -p "$ROOT"/{app,scripts,config/mihomo,data,logs}
 chmod 700 "$ROOT/data" "$ROOT/config"
 cp -f "$SRC"/app/* "$ROOT/app/"
 cp -f "$SRC"/scripts/* "$ROOT/scripts/" && chmod 755 "$ROOT"/scripts/*.sh
-[ -f "$ROOT/config/tk-shop.env" ] || { cp "$SRC/config/tk-shop.env.example" "$ROOT/config/tk-shop.env"; chmod 600 "$ROOT/config/tk-shop.env"; NEW_ENV=1; }
+if [ ! -f "$ROOT/config/tk-shop.env" ]; then
+  cp "$SRC/config/tk-shop.env.example" "$ROOT/config/tk-shop.env"; chmod 600 "$ROOT/config/tk-shop.env"; NEW_ENV=1
+  if [ $WORKER = 1 ]; then sed -i 's/^TKSHOP_ROLE=standalone/TKSHOP_ROLE=worker/; s/^# TKSHOP_NODE_NAME=main/TKSHOP_NODE_NAME='"$(hostname -s)"'/; s/^# TKSHOP_MAIN_URL=/TKSHOP_MAIN_URL=/; s/^# TKSHOP_WORKER_TOKEN=/TKSHOP_WORKER_TOKEN=/' "$ROOT/config/tk-shop.env"; fi
+fi
 [ -f "$ROOT/config/mihomo/mihomo.yaml" ] || { cp "$SRC/config/mihomo.example.yaml" "$ROOT/config/mihomo/mihomo.yaml"; chmod 600 "$ROOT/config/mihomo/mihomo.yaml"; NEW_MIHOMO=1; }
 cat > /usr/local/bin/tk-shop-passwd <<'EOF'
 #!/bin/sh
@@ -77,11 +82,19 @@ chmod 755 /usr/local/bin/tk-shop-passwd
 say "6/7 安装后台服务和定时任务"
 cp -f "$SRC"/systemd/* /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable -q tk-shop-novnc.service tk-shop-mihomo.service tk-shop-chrome.service tk-shop-web.service \
-  tk-shop-chrome-watchdog.timer tk-shop-daily.timer
-systemctl restart tk-shop-novnc.service tk-shop-web.service
+systemctl enable -q tk-shop-novnc.service tk-shop-mihomo.service tk-shop-chrome.service tk-shop-chrome-watchdog.timer
+systemctl restart tk-shop-novnc.service
 systemctl restart tk-shop-mihomo.service || true
-systemctl start tk-shop-chrome-watchdog.timer tk-shop-daily.timer
+systemctl start tk-shop-chrome-watchdog.timer
+if [ $WORKER = 1 ]; then   # 采集机：不要面板和本机日报，改用采集机的定时任务和报到
+  systemctl disable -q --now tk-shop-web.service tk-shop-daily.timer 2>/dev/null || true
+  systemctl enable -q --now tk-shop-worker.timer tk-shop-worker-heartbeat.timer
+else
+  systemctl disable -q --now tk-shop-worker.timer tk-shop-worker-heartbeat.timer 2>/dev/null || true
+  systemctl enable -q tk-shop-web.service tk-shop-daily.timer
+  systemctl restart tk-shop-web.service
+  systemctl start tk-shop-daily.timer
+fi
 if [ -z "${NEW_MIHOMO:-}" ]; then systemctl restart tk-shop-chrome.service || warn "Chrome 没启动成功，先检查代理：journalctl -u tk-shop-chrome"; fi
 
 say "7/7 网站（nginx）"
@@ -98,10 +111,19 @@ if [ -n "$PANEL_DOMAIN$VNC_DOMAIN" ]; then nginx -t && systemctl reload nginx; e
 
 say "安装完成。还要做的："
 n=1
-[ -n "${NEW_ENV:-}" ] && { echo "  $n. 填配置：nano $ROOT/config/tk-shop.env（飞书、域名等），填完 systemctl restart tk-shop-web"; n=$((n+1)); }
+if [ $WORKER = 1 ]; then
+  echo "  $n. 填配置：nano $ROOT/config/tk-shop.env（TKSHOP_MAIN_URL 主机面板地址、TKSHOP_WORKER_TOKEN 密钥、VNC_URL）"; n=$((n+1))
+  echo "  $n. 在主机的 tk-shop.env 里加上这台：TKSHOP_WORKERS=…,$(hostname -s):同一个密钥，然后主机上 systemctl restart tk-shop-web"; n=$((n+1))
+  echo "  $n. 检查能不能连上主机：cd $ROOT/app && node worker.js check"; n=$((n+1))
+elif [ -n "${NEW_ENV:-}" ]; then echo "  $n. 填配置：nano $ROOT/config/tk-shop.env（飞书、域名等），填完 systemctl restart tk-shop-web"; n=$((n+1)); fi
 [ -n "${NEW_MIHOMO:-}" ] && { echo "  $n. 填美国节点：nano $ROOT/config/mihomo/mihomo.yaml，然后 systemctl restart tk-shop-mihomo tk-shop-chrome"; n=$((n+1)); }
-[ -f "$ROOT/data/auth.json" ] || { echo "  $n. 设置面板密码：tk-shop-passwd"; n=$((n+1)); }
+[ $WORKER = 1 ] || [ -f "$ROOT/data/auth.json" ] || { echo "  $n. 设置面板密码：tk-shop-passwd"; n=$((n+1)); }
 [ -n "$PANEL_DOMAIN" ] && { echo "  $n. 域名解析到本机后加 HTTPS：certbot --nginx -d $PANEL_DOMAIN${VNC_DOMAIN:+ -d $VNC_DOMAIN}"; n=$((n+1)); }
-echo "  $n. 要恢复历史数据：把备份里的 tk-shop.db 放到 $ROOT/data/shop.db（详见 README）"
-echo
-echo "检查：systemctl status tk-shop-web tk-shop-chrome tk-shop-mihomo；手动采集一次：systemctl start tk-shop-daily"
+if [ $WORKER = 1 ]; then
+  echo
+  echo "检查：systemctl status tk-shop-chrome tk-shop-mihomo；手动采集一次：systemctl start tk-shop-worker"
+else
+  echo "  $n. 要恢复历史数据：把备份里的 tk-shop.db 放到 $ROOT/data/shop.db（详见 README）"
+  echo
+  echo "检查：systemctl status tk-shop-web tk-shop-chrome tk-shop-mihomo；手动采集一次：systemctl start tk-shop-daily"
+fi

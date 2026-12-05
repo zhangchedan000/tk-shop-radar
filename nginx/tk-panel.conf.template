@@ -5,6 +5,16 @@ server {
   listen [::]:80;
   server_name __PANEL_DOMAIN__;
   client_max_body_size 64k;
+  # 采集机交数据（全店采集一次可能有几百 KB）
+  location /api/node/ {
+    client_max_body_size 16m;
+    proxy_pass http://127.0.0.1:3092;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 180;
+  }
   gzip on;
   gzip_proxied any;
   gzip_types application/json text/html;

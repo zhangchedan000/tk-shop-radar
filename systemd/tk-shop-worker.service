@@ -1,0 +1,11 @@
+[Unit]
+Description=TK 店铺雷达 采集机：每日采集（从主机领任务，采完交回主机）
+After=network-online.target tk-shop-mihomo.service tk-shop-chrome.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tk-shop/app
+EnvironmentFile=-/opt/tk-shop/config/tk-shop.env
+ExecStartPre=-/opt/tk-shop/scripts/chrome-proxy.sh tuic
+ExecStart=/usr/bin/node --no-warnings /opt/tk-shop/app/worker.js daily
+TimeoutStartSec=8h

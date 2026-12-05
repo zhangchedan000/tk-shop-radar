@@ -16,12 +16,13 @@
 
 | 目录 | 内容 |
 |---|---|
-| `app/` | 主程序：`job.js` 每日采集，`server.js` 面板，`crawl.js` 店铺页采集，`singles.js` 单品，`pricesheet.js` 飞书价格表，`captcha-*.js` / `verification.js` 过滑块，`panel.html` 面板页面 |
+| `app/` | 主程序：`job.js` 每日采集（单机 / 主机），`worker.js` 采集机，`node.js` 主机分工，`server.js` 面板，`crawl.js` 店铺页采集，`singles.js` 单品，`pricesheet.js` 飞书价格表，`captcha-*.js` / `verification.js` 过滑块，`panel.html` 面板页面 |
 | `scripts/` | `chrome-proxy.sh` 切换 Chrome 代理并启动，`chrome-watchdog.sh` Chrome 挂了自动拉起，`start-novnc.sh` 虚拟桌面和 noVNC |
 | `systemd/` | 后台服务和定时任务 |
 | `nginx/` | 面板和 VNC 的网站配置模板 |
 | `config/` | `tk-shop.env.example` 配置模板，`mihomo.example.yaml` 代理模板 |
-| `install.sh` | 一键安装 / 更新 |
+| `install.sh` | 一键安装 / 更新（`--worker` 装采集机） |
+| `test/` | 多机分摊的本地模拟测试（假浏览器） |
 
 装好后程序在 `/opt/tk-shop`：`app/` 程序，`config/` 你填的配置，`data/` 数据库和登录信息，`logs/` 日志。
 
@@ -43,6 +44,30 @@ sudo ./install.sh tk.你的域名.com vnc.你的域名.com
 4. **设置 VNC 密码**：`htpasswd -c /etc/nginx/.htpasswd-vnc 用户名`
 5. **域名解析到新机器后加 HTTPS**：`certbot --nginx -d tk.你的域名.com -d vnc.你的域名.com`
 6. **试跑一次采集**：`systemctl start tk-shop-daily`，看日志 `journalctl -u tk-shop-daily -f`。第一次如果遇到滑块没自动过，打开 VNC 网址手动点一下。
+
+## 多台机器分摊采集（可选）
+
+店铺多了一台采不过来，可以加几台「采集机」一起采，各用各的 IP，数据都写进同一个面板。
+
+| 角色 | 装什么 | 干什么 |
+|---|---|---|
+| **单机**（默认） | `./install.sh` | 面板 + 数据库 + 采集全在一台 |
+| **主机** | `./install.sh 面板域名 VNC域名`，配置里 `TKSHOP_ROLE=main` | 面板 + 数据库 + 自己采一部分；给采集机分活、收数据，日报汇总发一份 |
+| **采集机** | `./install.sh --worker`，配置里 `TKSHOP_ROLE=worker` | 只有 Chrome + 代理 + 采集，从主机领任务，采到一个交回一个 |
+
+**分工规则**
+- 店铺和单品**默认自动平均分**给在线的机器（主机 + 最近 2 小时报到过的采集机）。
+- 面板「机器」页可以**手动指定**某家店 / 某个单品由哪台采；指定的机器不在线时自动改回平均分。
+- 每天美西 00:30 所有机器同时开始，第一台开始的生成当天分工表，当天都按它来；改动从下一次采集生效。
+- 采集机中途掉线（20 分钟没动静），它没采完的由主机接手。日报里会写明分工和接手情况。
+- 采集机遇到验证码等提醒，由主机代发飞书（采集机不用配飞书），处理时打开那台采集机自己的 VNC。
+
+**配置步骤**
+1. 主机 `tk-shop.env`：`TKSHOP_ROLE=main`，`TKSHOP_WORKERS=us1:密钥1,us2:密钥2`（密钥用 `openssl rand -hex 24` 生成），然后 `systemctl restart tk-shop-web`。
+2. 采集机：`sudo ./install.sh --worker`，在它的 `tk-shop.env` 里填 `TKSHOP_NODE_NAME=us1`、`TKSHOP_MAIN_URL=https://主机面板地址`、`TKSHOP_WORKER_TOKEN=密钥1`，代理节点填这台自己的。
+3. 采集机上检查：`cd /opt/tk-shop/app && node worker.js check`，显示「已连上主机」就好了。面板「机器」页能看到它在线。
+
+**本地模拟测试**（不访问 TikTok、不发飞书）：`bash test/sim.sh`，一台主机 + 两台采集机全在本机跑一遍。
 
 ## 恢复历史数据（可选）
 

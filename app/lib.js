@@ -24,6 +24,20 @@ const CDP = cfg('CDP_HTTP', 'http://127.0.0.1:9223');
 const PANEL_URL = cfg('PANEL_URL', 'https://tk.orengeshop.dpdns.org');
 const VNC_URL = cfg('VNC_URL', 'https://vnc.orengeshop.dpdns.org');
 const PROXY_HTTP = cfg('PROXY_HTTP', 'http://127.0.0.1:7890');   // 本机 mihomo（US-tuic）
+// 多台机器分摊采集（2026-12-05）：standalone 单机（默认，和以前一样）/ main 主机 / worker 采集机
+const ROLE = ['main', 'worker'].includes(cfg('TKSHOP_ROLE', '')) ? process.env.TKSHOP_ROLE : 'standalone';
+const NODE_NAME = cfg('TKSHOP_NODE_NAME', ROLE === 'worker' ? require('os').hostname() : 'main');
+const MAIN_URL = cfg('TKSHOP_MAIN_URL', '').replace(/\/+$/, '');   // 采集机：主机面板地址
+const WORKER_TOKEN = cfg('TKSHOP_WORKER_TOKEN', '');               // 采集机：主机发给这台的密钥
+// 采集机调主机接口
+async function callMain(pathname, body, { method = body ? 'POST' : 'GET', timeout = 60000 } = {}) {
+  if (!MAIN_URL || !WORKER_TOKEN) throw new Error('采集机没配置 TKSHOP_MAIN_URL / TKSHOP_WORKER_TOKEN');
+  const r = await fetch(MAIN_URL + pathname, { method, headers: { authorization: `Bearer ${WORKER_TOKEN}`, 'x-tkshop-node': NODE_NAME, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeout) });
+  const text = await r.text(); let j; try { j = JSON.parse(text); } catch { j = { error: text.slice(0, 200) }; }
+  if (!r.ok) throw new Error(`主机返回 ${r.status}：${j.error || ''}`);
+  return j;
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- database ----------
@@ -126,6 +140,10 @@ function loadEnv(file) {
 }
 async function notify(text) {
   if (process.env.TKSHOP_NO_NOTIFY === '1') { console.log('[notify]', text); return; }
+  if (ROLE === 'worker') {   // 采集机不直接发飞书，交给主机转发（采集机不用配飞书）
+    try { await callMain('/api/node/notify', { text }); } catch (e) { console.error('转发通知失败', e.message || e); }
+    return;
+  }
   try {
     // 发通知的飞书应用和会话：优先用配置文件里的 FEISHU_NOTIFY_*；没填就沿用 Hermes 机器人的设置
     let appId = process.env.FEISHU_NOTIFY_APP_ID, appSecret = process.env.FEISHU_NOTIFY_APP_SECRET, chatId = process.env.FEISHU_NOTIFY_CHAT_ID;
@@ -228,4 +246,4 @@ function parseSold(text) {
 // 「2.4K 已售」这种取整数（≥1000 且整百）和精确数（2409）之间相减没有意义：精度变了的那天不算增长
 const roundedSold = v => v >= 1000 && v % 100 === 0;
 const comparable = (a, b) => roundedSold(a) === roundedSold(b);
-module.exports = { cfg, VNC_URL, PROXY_HTTP, comparable, roundedSold, db, DATA, ROOT, PANEL_URL, sleep, shopSettings, parseKeywords, matchKeywords, DEFAULT_SETTINGS, dataDate, ptParts, md, nowIso, notify, Tab, waitTrackerIdle, trackerBusy, withLock, parseSold };
+module.exports = { ROLE, NODE_NAME, MAIN_URL, callMain, cfg, VNC_URL, PROXY_HTTP, comparable, roundedSold, db, DATA, ROOT, PANEL_URL, sleep, shopSettings, parseKeywords, matchKeywords, DEFAULT_SETTINGS, dataDate, ptParts, md, nowIso, notify, Tab, waitTrackerIdle, trackerBusy, withLock, parseSold };

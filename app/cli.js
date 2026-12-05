@@ -153,7 +153,7 @@ function set(key, kvs) {
   else if (['pause', 'resume', 'remove'].includes(cmd)) {
     const s = findShop(args[0]); if (!s) { console.log('找不到店铺：' + args[0]); process.exit(0); }
     if (cmd === 'remove') {
-      db.exec('BEGIN');
+      db.exec('BEGIN IMMEDIATE');
       // 单品监控里的商品保留历史数据，只把它们挂回「不在整店里」（shop_id=0）
       db.prepare('DELETE FROM snaps WHERE product_id IN (SELECT product_id FROM products WHERE shop_id=? AND product_id NOT IN (SELECT product_id FROM singles))').run(s.id);
       db.prepare('DELETE FROM products WHERE shop_id=? AND product_id NOT IN (SELECT product_id FROM singles)').run(s.id);

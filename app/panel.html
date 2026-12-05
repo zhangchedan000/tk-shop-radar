@@ -191,7 +191,7 @@ svg[data-ch]{cursor:default;touch-action:pan-y}
 
 <header class="top"><div class="wrap">
   <a class="brand" href="#"><i></i>TK 店铺雷达</a>
-  <nav class="nav" aria-label="页面"><a href="#" data-nav="shops">全部店铺</a><a href="#singles" data-nav="singles">单品监控</a><a href="#mine" data-nav="mine">我的店铺</a></nav>
+  <nav class="nav" aria-label="页面"><a href="#" data-nav="shops">全部店铺</a><a href="#singles" data-nav="singles">单品监控</a><a href="#mine" data-nav="mine">我的店铺</a><a href="#machines" data-nav="machines" id="navmachines" hidden>机器</a></nav>
   <div class="meta"><span class="tag" id="asof">加载中…</span><span class="tag">每天美西 00:30 更新</span><a class="tag" href="/logout">退出</a></div>
 </div></header>
 <main class="wrap" id="app"><p class="note">正在加载数据…</p></main>
@@ -208,6 +208,7 @@ const toD=s=>new Date(+s.slice(0,4),+s.slice(5,7)-1,+s.slice(8,10));
 const md=d=>`${d.getMonth()+1}/${d.getDate()}`;
 const dates=(API.dates.length?API.dates:[API.today]).map(toD);
 const DAYS=dates.length, END=dates[DAYS-1];
+if(API.role==="main") document.getElementById("navmachines").hidden=false;   // 多机分摊：主机才有「机器」页
 document.getElementById("asof").textContent=API.dates.length?`数据截至 ${md(END)}（美西）`:"还没有数据";
 const FOCUS={growth:"销量增长",new:"新品提醒",price:"价格变动"};
 const modeOf=st=>[st.daily_limit?`每天前 ${st.daily_limit}`:"每天全店",...(st.keywords&&st.keywords.length?[`关键词：${st.keywords.join(" / ")}`]:[]),...st.focus.map(f=>FOCUS[f]).filter(Boolean)];
@@ -684,6 +685,35 @@ async function postSingles(body){
   return r.json();
 }
 
+// ---------- 机器（多台机器分摊采集，主机模式） ----------
+let NODES=null;
+const ago=iso=>{if(!iso)return"从没联系过";const m=Math.round((Date.now()-Date.parse(iso))/60000);return m<1?"刚刚":m<60?`${m} 分钟前`:m<1440?`${Math.round(m/60)} 小时前`:`${Math.round(m/1440)} 天前`};
+const ST={ok:"完成",pending:"未完成",empty:"读到 0 款",captcha_timeout:"验证码超时",skipped_captcha:"因验证码跳过",error:"出错",worker_timeout:"没交回"};
+function machinesView(d){
+  const ms=d.machines, names=ms.map(m=>m.name);
+  const todayOf=(kind,item)=>{const p=d.plan.find(x=>x.kind===kind&&x.item===String(item));return p?p:null};
+  const opt=(kind,item)=>{const cur=d.assign[kind][String(item)]||"auto", p=todayOf(kind,item);
+    return `<select data-assign="${kind}" data-item="${esc(item)}" aria-label="由哪台机器采集"><option value="auto"${cur==="auto"?" selected":""}>自动${p?`（今天：${esc(p.machine)}）`:""}</option>${names.map(n=>`<option value="${esc(n)}"${cur===n?" selected":""}>${esc(n)}</option>`).join("")}</select>`};
+  const stat=(kind,item)=>{const p=todayOf(kind,item);return p?`<span class="chip ${p.status==="ok"?"":p.status==="pending"?"alt":"bad"}">${ST[p.status]||esc(p.status)} · ${esc(p.machine)}</span>`:'<span class="note">—</span>'};
+  return `<div><h1>机器</h1><div class="crumb">几台机器一起采集：店铺和单品默认自动平均分给在线的机器，也可以手动指定。每天美西 00:30 开始时定当天的分工，改动从下一次采集生效。</div></div>
+  <section class="panel"><div class="panel-h"><h2>机器</h2><span class="s">采集机 ${d.online_min} 分钟内联系过主机算在线；离线的不分活，采集中途掉线的由主机接手</span></div>
+  <div class="tbl-wrap"><table><thead><tr><th>机器</th><th>状态</th><th>IP</th><th>最后联系</th><th>今天店铺</th><th>今天单品</th><th>完成 / 未完成</th><th></th></tr></thead><tbody>
+  ${ms.map(m=>`<tr><td>${esc(m.name)}${m.main?' <span class="chip alt">主机</span>':""}</td>
+    <td>${!m.enabled?'<span class="chip alt">已停用</span>':m.online?'<span class="chip">在线</span>':'<span class="chip bad">离线</span>'}</td>
+    <td>${esc(m.ip||"—")}</td><td>${m.main?"—":ago(m.last_seen)}</td><td>${m.today.shops}</td><td>${m.today.singles}</td><td>${m.today.done} / ${m.today.pending}</td>
+    <td>${m.main?"":`<button type="button" class="linkbtn" data-enable="${esc(m.name)}" data-on="${m.enabled?0:1}" style="margin:0;border:0;cursor:pointer">${m.enabled?"停用":"启用"}</button>`}</td></tr>`).join("")}
+  </tbody></table></div>${ms.length<2?'<p class="note" style="margin-top:8px">还没有采集机。在采集机上安装（./install.sh --worker），配置文件里填主机地址和密钥；主机配置 TKSHOP_WORKERS=名字:密钥 后重启面板。</p>':""}</section>
+  <section class="panel"><div class="panel-h"><h2>店铺分工</h2><span class="s">${d.shops.length} 家；「自动」= 平均分</span></div>
+  <div class="tbl-wrap"><table><thead><tr><th>店铺</th><th>由谁采集</th><th>今天</th></tr></thead><tbody>
+  ${d.shops.filter(s=>s.active).map(s=>`<tr><td>${esc(s.name)}${s.mine?' <span class="chip alt">我的店铺</span>':""}</td><td>${opt("shop",s.id)}</td><td>${stat("shop",s.id)}</td></tr>`).join("")}
+  </tbody></table></div></section>
+  <section class="panel"><div class="panel-h"><h2>单品分工</h2><span class="s">${d.singles.length} 个；店铺页当天已经读到的单品不会再单独打开</span></div>
+  <div class="tbl-wrap"><table><thead><tr><th>单品</th><th>由谁采集</th><th>今天</th></tr></thead><tbody>
+  ${d.singles.map(x=>`<tr><td title="${esc(x.pid)}">${esc((x.title||x.pid).slice(0,48))}</td><td>${opt("single",x.pid)}</td><td>${stat("single",x.pid)}</td></tr>`).join("")}
+  </tbody></table></div></section>
+  <p class="note" id="assignmsg"></p>`;
+}
+
 // ---------- router ----------
 const app=document.getElementById("app");
 let renderSeq=0;
@@ -693,6 +723,14 @@ async function render(){
   const hid=h.startsWith("shop-")?h.slice(5):(h.match(/^p-(\d+)-/)||[])[1];
   const sec=(h==="singles"||h.startsWith("sp-"))?"singles":(h==="mine"||(hid&&(byShop.get(Number(hid))||{}).mine))?"mine":"shops";
   document.querySelectorAll(".nav a").forEach(a=>a.setAttribute("aria-current",a.dataset.nav===sec?"page":"false"));
+  if(h==="machines"){   // 机器页（主机模式）
+    document.querySelectorAll(".nav a").forEach(a=>a.setAttribute("aria-current",a.dataset.nav==="machines"?"page":"false"));
+    app.dataset.shop=""; app.innerHTML='<p class="note">正在加载机器…</p>';
+    try{ NODES=await getJSON("/api/nodes"); }catch(e){ if(seq===renderSeq) app.innerHTML='<div class="panel"><h2>加载失败</h2><p class="note">请刷新重试。</p></div>'; return; }
+    if(seq!==renderSeq) return;
+    app.innerHTML=NODES.role==="main"?machinesView(NODES):'<div class="panel"><h2>单机模式</h2><p class="note">这台是单机模式（TKSHOP_ROLE=standalone），所有采集都在本机，不用分配。</p></div>';
+    return;
+  }
   if(h==="singles"||h.startsWith("sp-")){   // 单品监控页 / 单品的商品详情
     if(!SINGLES){ app.innerHTML='<p class="note">正在加载单品…</p>';
       try{ await loadSingles(); }catch(e){ if(seq===renderSeq) app.innerHTML='<div class="panel"><h2>加载失败</h2><p class="note">请刷新重试。</p></div>'; return; }
@@ -716,6 +754,20 @@ async function render(){
 }
 let lastShop=null;
 window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if((h.startsWith("shop-")||h==="mine")&&h!==lastShop){state.tab="dash";lastShop=h}render();window.scrollTo(0,0)});
+app.addEventListener("change",async e=>{
+  const sel=e.target.closest("select[data-assign]"); if(!sel) return;
+  const msg=document.getElementById("assignmsg"); sel.disabled=true;
+  try{ const r=await fetch("/api/assign",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({kind:sel.dataset.assign,item:sel.dataset.item,machine:sel.value})});
+    if(!r.ok) throw new Error(r.status); if(msg) msg.textContent="已保存，从下一次采集开始按这个分工。"; }
+  catch(err){ if(msg) msg.textContent="保存失败："+err.message; }
+  sel.disabled=false;
+});
+app.addEventListener("click",async e=>{
+  const b=e.target.closest("[data-enable]"); if(!b) return;
+  b.disabled=true;
+  try{ const r=await fetch("/api/nodes/enabled",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:b.dataset.enable,on:b.dataset.on==="1"})}); if(!r.ok) throw new Error(r.status); render(); }
+  catch(err){ b.disabled=false; alert("操作失败："+err.message); }
+});
 let lastPointer="mouse";
 document.addEventListener("pointerdown",e=>{lastPointer=e.pointerType},true);
 app.addEventListener("click",async e=>{

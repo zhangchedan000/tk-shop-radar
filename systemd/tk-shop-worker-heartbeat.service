@@ -1,0 +1,8 @@
+[Unit]
+Description=TK 店铺雷达 采集机：向主机报到（主机据此知道这台在线、给它分活）
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tk-shop/app
+EnvironmentFile=-/opt/tk-shop/config/tk-shop.env
+ExecStart=/usr/bin/node --no-warnings /opt/tk-shop/app/worker.js heartbeat

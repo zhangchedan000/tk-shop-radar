@@ -1,0 +1,9 @@
+[Unit]
+Description=TK 店铺雷达 采集机 每天美西 00:30 采集（和主机同一时间）
+
+[Timer]
+OnCalendar=*-*-* 00:30:00 America/Los_Angeles
+Persistent=true
+
+[Install]
+WantedBy=timers.target

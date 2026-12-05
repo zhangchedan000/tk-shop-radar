@@ -4,7 +4,7 @@
 //   node job.js daily          每天定时：采集所有启用的店铺，写入当天数据，飞书发日报
 //   node job.js shop <id>      只采集一家（刚加进来时建立基准）
 //   node job.js singles [pid ...]   只读单品（不给 pid = 全部；刚加进来的单品用它马上读一次）
-const { VNC_URL, db, PANEL_URL, sleep, shopSettings, matchKeywords, dataDate, md, nowIso, notify, waitTrackerIdle, withLock, comparable } = require('./lib');
+const { ROLE, NODE_NAME, VNC_URL, db, PANEL_URL, sleep, shopSettings, matchKeywords, dataDate, md, nowIso, notify, waitTrackerIdle, withLock, comparable } = require('./lib');
 const { crawl } = require('./crawl');
 const { collectSingles } = require('./singles');
 
@@ -43,7 +43,7 @@ function save(shop, res, date) {
   const upS = db.prepare(`INSERT INTO snaps(product_id, date, sold, sold_text, price_min, price_max, price_orig, rank) VALUES(?,?,?,?,?,?,?,?)
     ON CONFLICT(product_id, date) DO UPDATE SET sold=COALESCE(excluded.sold, sold), sold_text=COALESCE(excluded.sold_text, sold_text),
       price_min=COALESCE(excluded.price_min, price_min), price_max=COALESCE(excluded.price_max, price_max), price_orig=excluded.price_orig, rank=excluded.rank`);
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');   // 一开始就拿写锁：多台机器同时交数据时排队等，而不是直接报 database is locked
   try {
     for (const it of res.items.values()) {
       let cats = []; try { cats = JSON.parse(getCats.get(it.id)?.categories || '[]'); } catch {}
@@ -101,20 +101,20 @@ function shopReport(shop, date) {
   return lines.join('\n');
 }
 
-async function crawlAndSave(shop, date, force) {
-  const onCaptcha = async (label, info = {}) => {
-    db.prepare(`UPDATE shops SET last_status='captcha' WHERE id=?`).run(shop.id);
-    // 每次需要人工都提醒（同一家店滑到一半再次出验证码时，之前会因为已经提醒过而不发，白等 90 分钟）
-    await notify(`【整店监控】采集「${label}」时遇到 TikTok 验证码，自动验证未完成，已暂停等待人工处理。\n请到 VNC 手动完成验证：${VNC_URL}\n完成后会自动继续（最多等 ${info.waitMin ?? 90} 分钟）。`);
-  };
-  // 每天只读前 N 个；第一次、每周一、或超过 7 天没全店采过 → 全店
+// 这家店今天读多少：每天只读前 N 个；每家店每周固定一天、或超过 8 天没全店过 → 全店。force: 'full' 全店 / 'top' 只读前 N
+function shopLimit(shop, date, force) {
   const st = shopSettings(shop);
   // 每家店固定在一周的某一天扫全店（按店铺编号错开），店多了每天的工作量也均匀；超过 8 天没全店过也补一次
   const weekday = new Date(date + 'T12:00:00Z').getUTCDay();
   const daysSinceFull = shop.last_full_date ? (Date.parse(date) - Date.parse(shop.last_full_date)) / 864e5 : 99;
   // force==='top'：只读前 N 个（补采用，2026-12-03）
   const full = force !== 'top' && (force === 'full' || !st.daily_limit || weekday === shop.id % 7 || daysSinceFull >= 8);
-  const res = await crawl(shop, { onCaptcha, limit: full ? 0 : st.daily_limit });
+  return full ? 0 : st.daily_limit;
+}
+
+// 采集结果写进数据库（本机采的和采集机交上来的都走这里）
+function applyShopResult(shop, date, res) {
+  const st = shopSettings(shop);
   if (!res.ok) {
     db.prepare(`UPDATE shops SET last_status=?, last_error=?, last_crawl_at=? WHERE id=?`).run(res.status, res.status, nowIso(), shop.id);
     return res;
@@ -126,6 +126,41 @@ async function crawlAndSave(shop, date, force) {
   // 读到 0 款不算全店采过（2026-12-03：页面偶尔没加载出来，之前会被当成已完成全店）
   if (res.full && res.status === 'ok') db.prepare('UPDATE shops SET last_full_date=? WHERE id=?').run(date, shop.id);
   return res;
+}
+
+async function crawlAndSave(shop, date, force) {
+  const onCaptcha = async (label, info = {}) => {
+    db.prepare(`UPDATE shops SET last_status='captcha' WHERE id=?`).run(shop.id);
+    // 每次需要人工都提醒（同一家店滑到一半再次出验证码时，之前会因为已经提醒过而不发，白等 90 分钟）
+    await notify(`【整店监控】采集「${label}」时遇到 TikTok 验证码，自动验证未完成，已暂停等待人工处理。\n请到 VNC 手动完成验证：${VNC_URL}\n完成后会自动继续（最多等 ${info.waitMin ?? 90} 分钟）。`);
+  };
+  const res = await crawl(shop, { onCaptcha, limit: shopLimit(shop, date, force) });
+  return applyShopResult(shop, date, res);
+}
+
+// 一组店铺依次采集（单机和主机共用）。读到 0 款多半是页面偶尔没加载出来：隔几分钟再试，最多再试 2 次（2026-12-03）
+async function runShops(shops, date, force, onEach) {
+  const results = [];
+  for (let i = 0; i < shops.length; i++) {
+    const shop = shops[i];
+    if (i > 0) await sleep((40 + Math.random() * 50) * 1000);
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try { res = await crawlAndSave(shop, date, force); } catch (e) { res = { ok: false, status: 'error', error: e.message }; db.prepare(`UPDATE shops SET last_status='error', last_error=? WHERE id=?`).run(String(e.message).slice(0, 300), shop.id); }
+      if (res.status !== 'empty' || attempt >= 2) break;
+      console.log(JSON.stringify({ shop: shop.id, status: 'empty', retry: attempt + 1 }));
+      await sleep((180 + Math.random() * 120) * 1000);
+    }
+    const r = { shop: shop.id, status: res.status, n: res.items ? res.items.size : 0, scanned: res.scanned, full: !!res.full, mb: res.mb, views: res.views };
+    results.push(r);
+    console.log(JSON.stringify(r));
+    if (onEach) onEach(r);
+    if (res.status === 'captcha_timeout') {   // 没人处理验证码，剩下的今天先不跑
+      for (const s of shops.slice(i + 1)) { const x = { shop: s.id, status: 'skipped_captcha' }; results.push(x); if (onEach) onEach(x); }
+      break;
+    }
+  }
+  return results;
 }
 
 async function main() {
@@ -158,25 +193,10 @@ async function main() {
   }
   if (!shops.length && cmd === 'shop') { finish('ok', 'no shops'); return; }
 
-  const results = [];
-  for (let i = 0; i < shops.length; i++) {
-    const shop = shops[i];
-    if (i > 0) await sleep((40 + Math.random() * 50) * 1000);
-    let res;
-    // 读到 0 款多半是页面偶尔没加载出来：隔几分钟再试，最多再试 2 次（2026-12-03）
-    for (let attempt = 0; ; attempt++) {
-      try { res = await crawlAndSave(shop, date, cmd === 'shop' ? (process.argv[4] === 'top' ? 'top' : 'full') : arg); } catch (e) { res = { ok: false, status: 'error', error: e.message }; db.prepare(`UPDATE shops SET last_status='error', last_error=? WHERE id=?`).run(String(e.message).slice(0, 300), shop.id); }
-      if (res.status !== 'empty' || attempt >= 2) break;
-      console.log(JSON.stringify({ shop: shop.id, status: 'empty', retry: attempt + 1 }));
-      await sleep((180 + Math.random() * 120) * 1000);
-    }
-    results.push({ shop: shop.id, status: res.status, n: res.items ? res.items.size : 0, scanned: res.scanned, full: !!res.full, mb: res.mb, views: res.views });
-    console.log(JSON.stringify(results[results.length - 1]));
-    if (res.status === 'captcha_timeout') {   // 没人处理验证码，剩下的今天先不跑
-      for (const s of shops.slice(i + 1)) results.push({ shop: s.id, status: 'skipped_captcha' });
-      break;
-    }
-  }
+  // 主机模式的每日采集：按分工表只采自己那份，等采集机交完再汇总发日报
+  if (ROLE === 'main' && cmd === 'daily' && !arg) return mainDaily(date, finish);
+
+  const results = await runShops(shops, date, cmd === 'shop' ? (process.argv[4] === 'top' ? 'top' : 'full') : arg);
   // 店铺扫完接着读单品（店铺页当天扫到的不重复打开）；店铺那边已经因为验证码停下的话，单品今天也先不读
   let singleRes = null;
   if (cmd !== 'shop' && !results.some(r => r.status === 'captcha_timeout') && db.prepare('SELECT COUNT(*) n FROM singles WHERE active=1').get().n) {
@@ -186,7 +206,10 @@ async function main() {
   }
   finish('done', { shops: results, singles: singleRes });
 
-  // 飞书消息
+  await notify(buildMessage(cmd, shops, results, singleRes, date));
+}
+
+function buildMessage(cmd, shops, results, singleRes, date, extra) {
   const fresh = shops.length ? db.prepare('SELECT * FROM shops WHERE id IN (' + shops.map(s => s.id).join(',') + ')').all() : [];
   const okIds = new Set(results.filter(r => r.status === 'ok').map(r => r.shop));
   const failed = fresh.filter(s => !okIds.has(s.id));   // 读到 0 款也算没采到，要在日报里写出来
@@ -206,12 +229,60 @@ async function main() {
       const rep = shopReport(s, date);
       parts.push((compact ? rep.split('\n').slice(0, 5).join('\n') : rep) + `\n  （今天看了${r.full ? '全店' : '前'} ${r.scanned ?? r.n} 款${r.scanned != null && r.scanned !== r.n ? `，其中 ${r.n} 款符合关键词` : ''}，用了约 ${r.mb ?? '?'} MB 流量）`);
     }
-    if (failed.length) parts.push('没采到：' + failed.map(s => { const st = results.find(r => r.shop === s.id)?.status; return `${s.name || s.slug}（${st === 'empty' ? '试了 3 次都读到 0 款' : st}）`; }).join('、'));
+    if (failed.length) parts.push('没采到：' + failed.map(s => { const st = results.find(r => r.shop === s.id)?.status; return `${s.name || s.slug}（${st === 'empty' ? '试了 3 次都读到 0 款' : st === 'worker_timeout' ? '采集机没按时交回' : st}）`; }).join('、'));
+    if (extra) parts.push(extra);
     parts.push(`面板：${PANEL_URL}`);
     if (singleRes) parts.push(singlesReport(date, singleRes));
   }
-  await notify(parts.join('\n\n'));
+  return parts.join('\n\n');
+}
+
+// ---------- 主机模式（多台机器分摊） ----------
+const WAIT_MIN = Number(process.env.TKSHOP_WORKER_WAIT_MIN || 240);   // 自己采完后最多等采集机多久
+const STALE_MIN = Number(process.env.TKSHOP_WORKER_STALE_MIN || 20); // 采集机多久没动静就算掉线，由主机接手
+async function mainDaily(date, finish) {
+  const node = require('./node');
+  node.ensurePlan(date);
+  const mark = r => node.setPlan(date, 'shop', r.shop, r.status, r);
+  const shopRows = ids => ids.length ? db.prepare(`SELECT * FROM shops WHERE id IN (${ids.map(Number).join(',')}) ORDER BY id`).all() : [];
+  let stopped = false;   // 自己这边因为验证码停下了
+  const doMine = async () => {
+    const res = await runShops(shopRows(node.planItems(date, NODE_NAME, 'shop')), date, undefined, mark);
+    if (res.some(r => r.status === 'captcha_timeout')) stopped = true;
+    const singles = node.planItems(date, NODE_NAME, 'single');
+    if (!stopped && singles.length) {
+      let sr; try { sr = await collectSingles(date, { onCaptcha: singleCaptcha, only: singles }); } catch (e) { sr = singles.map(pid => ({ pid, status: 'error', error: e.message })); }
+      for (const r of sr) node.setPlan(date, 'single', r.pid, r.status, r);
+    }
+  };
+  await doMine();
+  // 等采集机交数据；哪台掉线了（STALE_MIN 分钟没联系），它没采的转给主机自己采
+  const t0 = Date.now(); let tookOver = [];
+  for (;;) {
+    const pend = node.planRows(date).filter(p => p.status === 'pending' && p.machine !== NODE_NAME);
+    if (!pend.length) break;
+    const seen = new Map(db.prepare('SELECT name, last_seen FROM machines').all().map(r => [r.name, r.last_seen]));
+    const dead = [...new Set(pend.map(p => p.machine))].filter(m => node.minutesAgo(seen.get(m)) > STALE_MIN);
+    if (dead.length && !stopped) {
+      for (const m of dead) { const n = node.reassignPending(date, m, NODE_NAME); if (n) tookOver.push(`${m}（${n} 项）`); console.log(JSON.stringify({ takeover: m, items: n })); }
+      await doMine();
+      continue;
+    }
+    if ((Date.now() - t0) / 60000 > WAIT_MIN) break;
+    await sleep(60000);
+  }
+  // 汇总：所有机器的结果
+  const plan = node.planRows(date);
+  const results = plan.filter(p => p.kind === 'shop').map(p => p.detail ? { ...p.detail, machine: p.machine } : { shop: Number(p.item), status: p.status === 'pending' ? 'worker_timeout' : p.status, machine: p.machine });
+  const singleRes = plan.filter(p => p.kind === 'single').map(p => p.detail ? { ...p.detail, machine: p.machine } : { pid: p.item, status: p.status === 'pending' ? 'worker_timeout' : p.status, machine: p.machine });
+  finish('done', { shops: results, singles: singleRes, multi: true });
+  const byM = new Map();
+  for (const p of plan) { const x = byM.get(p.machine) || { shop: 0, single: 0, left: 0 }; x[p.kind]++; if (p.status === 'pending') x.left++; byM.set(p.machine, x); }
+  const extra = '分工：' + [...byM].map(([m, x]) => `${m} ${x.shop} 家店 / ${x.single} 个单品${x.left ? `（${x.left} 项没交回）` : ''}`).join('；')
+    + (tookOver.length ? `\n掉线由主机接手：${tookOver.join('、')}` : '');
+  const shops = shopRows(plan.filter(p => p.kind === 'shop').map(p => p.item));
+  await notify(buildMessage('daily', shops, results, singleRes.length ? singleRes : null, date, extra));
 }
 
 if (require.main === module) main().catch(async e => { console.error(e); await notify('【整店监控】任务出错：' + (e.message || e)); process.exit(1); }).then(() => process.exit(0));
-module.exports = { shopReport };
+module.exports = { shopReport, shopLimit, applyShopResult };

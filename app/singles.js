@@ -137,6 +137,17 @@ function save(pid, r, date, metaOnly) {
   db.prepare('UPDATE singles SET shop_name=COALESCE(NULLIF(?,\'\'), shop_name), last_status=?, last_crawl_at=? WHERE product_id=?').run(r.shop_name || '', r.status, now, pid);
 }
 
+// 采集机交上来的单品结果写进数据库（和本机读到的一样处理）
+function applySingleResult(pid, r, date) {
+  if (r && r.sold != null) save(pid, r, date, false);
+  else db.prepare('UPDATE singles SET last_status=?, last_crawl_at=? WHERE product_id=?').run((r && r.status) || 'error', nowIso(), pid);
+}
+// 当天店铺页已经读到了（不用再单独打开商品页）
+function gotFromShop(pid, date) {
+  const got = db.prepare('SELECT sold FROM snaps WHERE product_id=? AND date=? AND sold IS NOT NULL').get(pid, date);
+  return got && db.prepare('SELECT shop_id FROM products WHERE product_id=? AND shop_id>0').get(pid) ? got.sold : null;
+}
+
 /**
  * 读一遍单品。opts.only = [pid] 只读这些（刚加进来的）；opts.force = 店铺页当天扫到了也照样打开商品页；
  * opts.metaOnly = 临时读，只补资料不记销量。
@@ -200,4 +211,4 @@ function addSingles(links) {
   return out;
 }
 
-module.exports = { collectSingles, addSingles, idFromLink, productId, pdpUrl, scrapeUrl, parsePage, EXTRACT };
+module.exports = { readOne, applySingleResult, gotFromShop, collectSingles, addSingles, idFromLink, productId, pdpUrl, scrapeUrl, parsePage, EXTRACT };
