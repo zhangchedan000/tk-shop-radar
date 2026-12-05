@@ -519,13 +519,13 @@ const kfmt=v=>v>=1e4?(v/1e3).toFixed(0)+"K":v>=1e3?(v/1e3).toFixed(1).replace(/\
 function miniDual(a,b,labels,tips,aColor,bColor,w=240,h=112){
   const n=labels.length,pl=26,pr=34,pt=8,pb=18;
   const aMax=niceMax(Math.max(...a.filter(v=>v!=null),0)),bMax=niceMax(Math.max(...b.filter(v=>v!=null),0));
-  const X=i=>pl+(w-pl-pr)*i/(n-1),YA=v=>pt+(h-pt-pb)*(1-v/aMax),YB=v=>pt+(h-pt-pb)*(1-v/bMax);
+  const X=i=>n===1?pl+(w-pl-pr)/2:pl+(w-pl-pr)*i/(n-1),YA=v=>pt+(h-pt-pb)*(1-v/aMax),YB=v=>pt+(h-pt-pb)*(1-v/bMax);
   let g="";
   for(let k=0;k<=2;k++){const y=pt+(h-pt-pb)*(1-k/2);
     g+=`<line x1="${pl}" x2="${w-pr}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${pl-4}" y="${y+3}" text-anchor="end">${kfmt(aMax*k/2)}</text>`
       +`<text x="${w-pr+4}" y="${y+3}" style="fill:${bColor}">$${kfmt(bMax*k/2)}</text>`}
   const step=n<=6?1:Math.ceil(n/5);
-  labels.forEach((l,i)=>{if(i%step===0||i===n-1)g+=`<text x="${X(i)}" y="${h-4}" text-anchor="${i===0?"start":i===n-1?"end":"middle"}">${l}</text>`});
+  labels.forEach((l,i)=>{if(i%step===0||i===n-1)g+=`<text x="${X(i)}" y="${h-4}" text-anchor="${n===1?"middle":i===0?"start":i===n-1?"end":"middle"}">${l}</text>`});
   const path=(arr,Y)=>{let d="",pen=false;arr.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?"L":"M")+X(i).toFixed(1)+" "+Y(v).toFixed(1);pen=true});return d};
   const dots=(arr,Y,c)=>arr.map((v,i)=>v==null?"":`<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i===n-1?3.2:2.2}" fill="${c}"/>`).join("");
   g+=`<path d="${path(b,YB)}" fill="none" stroke="${bColor}" stroke-width="1.6" stroke-dasharray="4 3"/>${dots(b,YB,bColor)}`;
@@ -539,7 +539,7 @@ function cardSpark(p){
   const g=growthN(p), pf=fillP(p.price), from=p.start+1;
   const idx=[]; for(let i=from;i<DAYS;i++) idx.push(i);
   const real=idx.filter(i=>g[i]!=null).length;
-  if(real<2) return `<div class="note" style="display:grid;place-items:center;height:60px">再过 ${2-real} 天出走势</div>`;
+  if(real<1) return `<div class="note" style="display:grid;place-items:center;height:60px">明天开始有增长数据</div>`;   // 有一天的增长就画（一个点），两天起是线
   const color=`hsl(${p.shop.hue} 55% 42%)`;
   return miniDual(idx.map(i=>g[i]),idx.map(i=>g[i]==null?null:p.rev[i]),idx.map(i=>md(dates[i])),
     idx.map(i=>`+${fmt(g[i])} 件 · 预估 ${usd(p.rev[i])} · 售价 ${money(pf[i])}`),color,"var(--warn)")+mleg(color);
@@ -548,7 +548,7 @@ function cardSpark(p){
 function shopSpark(s){
   const k=API.dates.indexOf(s.baseline_date), from=Math.max(k+1,DAYS-14,1);
   const idx=[]; for(let i=from;i<DAYS;i++) idx.push(i);
-  if(idx.length<2) return `<div class="note" style="display:grid;place-items:center;height:60px">${idx.length?"明天开始有走势":"第一次采集后开始记录"}</div>`;
+  if(idx.length<1) return `<div class="note" style="display:grid;place-items:center;height:60px">${s.baseline_date?"明天开始有增长数据":"第一次采集后开始记录"}</div>`;   // 有一天的增长就画（一个点），两天起是线
   const color=`hsl(${s.hue} 55% 42%)`;
   return miniDual(idx.map(i=>s.daily[i]),idx.map(i=>s.rdaily[i]),idx.map(i=>md(dates[i])),
     idx.map(i=>`+${fmt(s.daily[i])} 件 · 预估 ${usd(s.rdaily[i])}`),color,"var(--warn)",340,104)+mleg(color);
