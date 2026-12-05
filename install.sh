@@ -39,6 +39,8 @@ if [ $need_node = 1 ]; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
   apt-get install -y -qq nodejs >/dev/null
 fi
+# 服务文件里写的是 /usr/bin/node；Node 装在别处（比如 /usr/local/bin）时补一个链接
+[ -x /usr/bin/node ] || ln -s "$(command -v node)" /usr/bin/node
 echo "Node $(node -v)"
 
 say "3/7 安装浏览器"

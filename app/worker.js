@@ -8,6 +8,7 @@
 //   node worker.js daily       每天定时采集（和主机同一时间，美西 00:30）
 //   node worker.js heartbeat   报到（定时每 10 分钟一次），主机据此知道这台在线、给它分活
 //   node worker.js check       检查能不能连上主机
+//   node worker.js test <店铺链接> [商品ID]   试采：用本机浏览器和代理抓一家店（和一个单品），只打印结果，不交给主机、不写数据
 const os = require('os');
 const { ROLE, NODE_NAME, MAIN_URL, VNC_URL, callMain, sleep, withLock, notify, Tab } = require('./lib');
 const { crawl } = require('./crawl');
@@ -98,8 +99,25 @@ async function daily() {
   } finally { clearInterval(hb); }
 }
 
+// 试采：不需要主机，确认这台的浏览器、代理、过滑块都正常
+async function trial(url, pid) {
+  if (!url) { console.log('用法：node worker.js test <店铺链接> [商品ID]'); return; }
+  const m = String(url).match(/\/store\/([^/?#]+)\/(\d+)/);
+  const shop = { id: 0, seller_id: m ? m[2] : '', slug: m ? m[1] : 'test', name: m ? m[1] : 'test', url, mine: 0, settings: '{}' };
+  const t0 = Date.now();
+  const res = await crawl(shop, { limit: 20, onCaptcha: async label => console.log(`[验证码] ${label} 自动没过，请到本机 VNC 处理`) });
+  console.log(JSON.stringify({ 店铺: shop.name, 状态: res.status, 读到: res.items ? res.items.size : 0, 用时秒: Math.round((Date.now() - t0) / 1000), 流量MB: res.mb, 店铺总销量: res.header && res.header.sold }));
+  for (const it of [...(res.items || new Map()).values()].slice(0, 5)) console.log(`  #${it.rank} 已售 ${it.sold} $${it.price_min}  ${String(it.title || '').slice(0, 50)}`);
+  if (pid) {
+    const tab = await Tab.open();
+    try { const r = await readOne(tab, String(pid), async label => console.log(`[验证码] ${label} 自动没过`)); console.log(JSON.stringify({ 单品: pid, 状态: r.status, 已售: r.sold, 价格: r.price_min, 标题: String(r.title || '').slice(0, 50) })); }
+    finally { await tab.close(); }
+  }
+}
+
 async function main() {
   const cmd = process.argv[2];
+  if (cmd === 'test') return trial(process.argv[3], process.argv[4]);   // 试采不需要设成采集机
   if (ROLE !== 'worker') { console.log('这台不是采集机：在 config/tk-shop.env 里设 TKSHOP_ROLE=worker'); process.exit(1); }
   if (cmd === 'heartbeat') { await heartbeat('idle'); return; }
   if (cmd === 'check') { const r = await heartbeat('check'); console.log(`已连上主机 ${MAIN_URL}，本机名字 ${NODE_NAME}`, JSON.stringify(r)); return; }
