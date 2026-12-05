@@ -264,12 +264,20 @@ async function mainDaily(date, finish) {
     const seen = new Map(db.prepare('SELECT name, last_seen FROM machines').all().map(r => [r.name, r.last_seen]));
     const dead = [...new Set(pend.map(p => p.machine))].filter(m => node.minutesAgo(seen.get(m)) > STALE_MIN);
     if (dead.length && !stopped) {
-      for (const m of dead) { const n = node.reassignPending(date, m, NODE_NAME); if (n) tookOver.push(`${m}（${n} 项）`); console.log(JSON.stringify({ takeover: m, items: n })); }
+      for (const m of dead) { const n = node.reassignPending(date, m, NODE_NAME); if (n) tookOver.push(`${m} 掉线没采的 ${n} 项`); console.log(JSON.stringify({ takeover: m, items: n })); }
       await doMine();
       continue;
     }
     if ((Date.now() - t0) / 60000 > WAIT_MIN) break;
     await sleep(60000);
+  }
+  // 采集机遇到验证码没过（没人处理）而没采的，主机自己补采
+  if (!stopped) {
+    const back = node.reclaimCaptcha(date, NODE_NAME);
+    if (back.length) {
+      for (const [m, n] of back) { tookOver.push(`${m} 验证码没过的 ${n} 项`); console.log(JSON.stringify({ reclaim_captcha: m, items: n })); }
+      await doMine();
+    }
   }
   // 汇总：所有机器的结果
   const plan = node.planRows(date);
@@ -279,7 +287,7 @@ async function mainDaily(date, finish) {
   const byM = new Map();
   for (const p of plan) { const x = byM.get(p.machine) || { shop: 0, single: 0, left: 0 }; x[p.kind]++; if (p.status === 'pending') x.left++; byM.set(p.machine, x); }
   const extra = '分工：' + [...byM].map(([m, x]) => `${m} ${x.shop} 家店 / ${x.single} 个单品${x.left ? `（${x.left} 项没交回）` : ''}`).join('；')
-    + (tookOver.length ? `\n掉线由主机接手：${tookOver.join('、')}` : '');
+    + (tookOver.length ? `\n由主机接手：${tookOver.join('、')}` : '');
   const shops = shopRows(plan.filter(p => p.kind === 'shop').map(p => p.item));
   await notify(buildMessage('daily', shops, results, singleRes.length ? singleRes : null, date, extra));
 }

@@ -26,7 +26,7 @@ E
 done
 M="env TKSHOP_ROOT=$T/main node --no-warnings -r $REPO/test/fake-browser.js"
 W1="env TKSHOP_ROOT=$T/w1 node --no-warnings -r $REPO/test/fake-browser.js"
-W2="env TKSHOP_ROOT=$T/w2 node --no-warnings -r $REPO/test/fake-browser.js"
+W2="env FAKE_CAPTCHA_SHOP=${W2_CAPTCHA_SHOP:-} TKSHOP_ROOT=$T/w2 node --no-warnings -r $REPO/test/fake-browser.js"
 
 # 测试数据：6 家店、5 个单品（其中 1 个单品属于第 2 家店，店铺页就能读到）
 $M -e "

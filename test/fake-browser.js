@@ -22,6 +22,7 @@ lib.Tab = class FakeTab {
 // 假店铺页
 const crawlMod = require(path.join(__dirname, '../app/crawl.js'));
 crawlMod.crawl = async (shop, { limit } = {}) => {
+  if (process.env.FAKE_CAPTCHA_SHOP && String(shop.id) === process.env.FAKE_CAPTCHA_SHOP) return { ok: false, status: 'captcha_timeout' };
   if (process.env.FAKE_FAIL_SHOP && String(shop.id) === process.env.FAKE_FAIL_SHOP) return { ok: true, status: 'empty', items: new Map(), header: {}, full: true, views: [] };
   const n = Math.min(limit || 30, 30), items = new Map();
   for (let i = 1; i <= n; i++) {

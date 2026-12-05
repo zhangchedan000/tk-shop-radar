@@ -122,6 +122,13 @@ function reassignPending(date, from, to) {
   return db.prepare(`UPDATE plan SET machine=?, updated_at=? WHERE date=? AND machine=? AND status='pending'`).run(to, nowIso(), date, from).changes;
 }
 
+// 采集机因为验证码没采成的（自动没过、没人处理），转给主机自己补采；返回 [[机器, 数量]]
+function reclaimCaptcha(date, to) {
+  const rows = db.prepare(`SELECT machine, COUNT(*) n FROM plan WHERE date=? AND machine<>? AND status IN ('captcha_timeout','skipped_captcha') GROUP BY machine`).all(date, to);
+  db.prepare(`UPDATE plan SET machine=?, status='pending', detail=NULL, updated_at=? WHERE date=? AND machine<>? AND status IN ('captcha_timeout','skipped_captcha')`).run(to, nowIso(), date, to);
+  return rows.map(r => [r.machine, r.n]);
+}
+
 // 面板「机器」页的数据
 function overview(date) {
   const rows = new Map(db.prepare('SELECT * FROM machines').all().map(r => [r.name, r]));
@@ -147,4 +154,4 @@ function setEnabled(name, on) {
 }
 
 module.exports = { authWorker, workerNames, touch, onlineMachines, setAssign, assignments, ensurePlan, planItems, setPlan, planRows,
-  reassignPending, overview, setEnabled, minutesAgo };
+  reassignPending, reclaimCaptcha, overview, setEnabled, minutesAgo };
