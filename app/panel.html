@@ -753,7 +753,19 @@ async function render(){
   app.innerHTML=html;
 }
 let lastShop=null;
-window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if((h.startsWith("shop-")||h==="mine")&&h!==lastShop){state.tab="dash";lastShop=h}render();window.scrollTo(0,0)});
+// 返回上一页时回到原来看到的位置；点链接进新页面才从顶上开始（2026-12-05）
+if("scrollRestoration" in history) history.scrollRestoration="manual";
+const SCROLL=new Map(); let curHash=location.hash, byClick=false;
+document.addEventListener("click",e=>{const a=e.target.closest('a[href^="#"]'); if(a) byClick=true;},true);
+window.addEventListener("scroll",()=>SCROLL.set(curHash,window.scrollY),{passive:true});
+window.addEventListener("hashchange",async()=>{
+  const h=location.hash.slice(1), y=byClick?0:(SCROLL.get(location.hash)||0);
+  byClick=false; curHash=location.hash;
+  if((h.startsWith("shop-")||h==="mine")&&h!==lastShop){state.tab="dash";lastShop=h}
+  window.scrollTo(0,0);
+  await render();
+  if(y) requestAnimationFrame(()=>requestAnimationFrame(()=>window.scrollTo(0,y)));   // 等页面画好再回到原位置
+});
 app.addEventListener("change",async e=>{
   const sel=e.target.closest("select[data-assign]"); if(!sel) return;
   const msg=document.getElementById("assignmsg"); sel.disabled=true;
