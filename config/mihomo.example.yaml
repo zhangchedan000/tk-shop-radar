@@ -1,0 +1,31 @@
+# 本机代理（mihomo），只给 Chrome 用，只监听 127.0.0.1:7890
+# 复制成 /opt/tk-shop/config/mihomo/mihomo.yaml，把下面的节点换成你自己的美国节点。
+mixed-port: 7890
+bind-address: 127.0.0.1
+allow-lan: false
+mode: rule
+log-level: warning
+ipv6: false
+
+proxies:
+  # 示例：自己的美国 tuic 节点（按实际协议改，hy2 / vless 等都可以）
+  - name: US-tuic
+    type: tuic
+    server: your.server.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000000
+    password: change-me
+    alpn: [h3]
+    congestion-controller: bbr
+    udp-relay-mode: native
+    sni: your.server.example.com
+
+proxy-groups:
+  - name: US
+    type: fallback
+    proxies: [US-tuic]
+    url: https://cp.cloudflare.com/generate_204
+    interval: 300
+
+rules:
+  - MATCH,US

@@ -1,0 +1,7 @@
+[Unit]
+Description=TK 店铺雷达 Chrome 守护（挂了自动拉起）
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/opt/tk-shop/config/tk-shop.env
+ExecStart=/opt/tk-shop/scripts/chrome-watchdog.sh

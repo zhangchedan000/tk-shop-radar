@@ -1,0 +1,14 @@
+[Unit]
+Description=TK 店铺雷达 常驻 Chrome（CDP 127.0.0.1:9223，走本机代理）
+After=tk-shop-novnc.service tk-shop-mihomo.service
+Wants=tk-shop-novnc.service tk-shop-mihomo.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/opt/tk-shop/config/tk-shop.env
+ExecStartPre=/bin/sleep 5
+ExecStart=/opt/tk-shop/scripts/chrome-proxy.sh tuic
+
+[Install]
+WantedBy=multi-user.target

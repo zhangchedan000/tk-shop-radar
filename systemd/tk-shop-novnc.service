@@ -1,0 +1,11 @@
+[Unit]
+Description=TK 店铺雷达 虚拟桌面 + noVNC（Chrome 显示在这里，滑块没自动过时人工处理）
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/tk-shop/scripts/start-novnc.sh
+
+[Install]
+WantedBy=multi-user.target

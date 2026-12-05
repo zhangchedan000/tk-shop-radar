@@ -1,0 +1,11 @@
+[Unit]
+Description=TK 店铺雷达 本机代理 mihomo (127.0.0.1:7890)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/mihomo -d /opt/tk-shop/config/mihomo -f /opt/tk-shop/config/mihomo/mihomo.yaml
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

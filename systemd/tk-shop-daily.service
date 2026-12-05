@@ -1,0 +1,12 @@
+[Unit]
+Description=TK 店铺雷达 每日采集
+After=network-online.target tk-shop-mihomo.service tk-shop-chrome.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tk-shop/app
+EnvironmentFile=-/opt/tk-shop/config/tk-shop.env
+# 采集前先把 Chrome 切到自己的美国节点
+ExecStartPre=-/opt/tk-shop/scripts/chrome-proxy.sh tuic
+ExecStart=/usr/bin/node --no-warnings /opt/tk-shop/app/job.js daily
+TimeoutStartSec=8h

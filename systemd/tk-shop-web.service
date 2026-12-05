@@ -1,0 +1,14 @@
+[Unit]
+Description=TK 店铺雷达 面板 (127.0.0.1:3092)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/tk-shop/app
+EnvironmentFile=-/opt/tk-shop/config/tk-shop.env
+ExecStart=/usr/bin/node --no-warnings /opt/tk-shop/app/server.js
+Restart=always
+RestartSec=5
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

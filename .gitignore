@@ -1,0 +1,11 @@
+# 密码和数据不进仓库
+config/tk-shop.env
+config/mihomo/
+data/
+logs/
+*.db
+*.db-*
+auth.json
+sessions.json
+*.bak*
+node_modules/
