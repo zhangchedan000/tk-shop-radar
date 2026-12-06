@@ -58,7 +58,7 @@ function save(shop, res, date) {
       .run(shop.id, date, Number.isFinite(total) ? total : null, res.items.size);
     db.prepare(`UPDATE shops SET name=COALESCE(?, name), avatar=COALESCE(?, avatar), total_sold=?, followers=?, categories=COALESCE(?, categories), last_crawl_at=?, last_status='ok', last_error=NULL,
       baseline_date=COALESCE(baseline_date, ?) WHERE id=?`)
-      .run(h.name || null, h.avatar || null, Number.isFinite(total) ? total : null, h.followers || null, res.cats ? JSON.stringify(res.cats) : null, now, date, shop.id);
+      .run(h.name || null, h.avatar && !/1594805258216454/.test(h.avatar) ? h.avatar : null, Number.isFinite(total) ? total : null, h.followers || null, res.cats ? JSON.stringify(res.cats) : null, now, date, shop.id);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }

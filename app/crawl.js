@@ -29,7 +29,14 @@ const HEADER = `(() => {
   // 店铺头像：页面顶部那张小方图（优先 alt 是店铺名的）
   const imgs = [...document.querySelectorAll('img')].map(i => ({ i, r: i.getBoundingClientRect(), src: i.currentSrc || i.src || '' }))
     .filter(x => /^https?:/.test(x.src) && x.r.top + scrollY < 500 && x.r.width >= 24 && x.r.width <= 160 && Math.abs(x.r.width - x.r.height) < 6);
-  const av = imgs.find(x => (x.i.alt || '').trim().toLowerCase() === name.toLowerCase()) || imgs[0];
+  // 2026-12-06：浏览器登录了 TikTok 账号时，页面左上角是「登录者自己的头像」（没设头像就是默认灰色小人），不能当店铺头像。
+  // 优先用 alt 写着「… shop logo」的店铺 Logo，其次 alt 是店铺名的，再其次电商图床上的小方图；默认头像一律不要。
+  const isDefault = s => /1594805258216454/.test(s);
+  const alt = x => (x.i.alt || '').trim();
+  const av = imgs.find(x => /shop logo$/i.test(alt(x)))
+    || imgs.find(x => alt(x).toLowerCase() === name.toLowerCase() && !isDefault(x.src))
+    || imgs.find(x => /oec/.test(x.src) && x.r.width < 100)
+    || null;
   return JSON.stringify({ name, avatar: av ? av.src : '',
     sold: after('Sold'), followers: after('Follower') || after('Followers') });
 })()`;
